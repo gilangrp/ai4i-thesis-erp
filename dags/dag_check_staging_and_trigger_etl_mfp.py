@@ -40,7 +40,7 @@ def check_staging_and_trigger_etl_mfp():
             row_count,
             STAGING_THRESHOLD,
         )
-        return "trigger_etl" if row_count > STAGING_THRESHOLD else "skip_etl"
+        return "trigger_etl" if row_count >= STAGING_THRESHOLD else "skip_etl"
 
     trigger_etl = TriggerDagRunOperator(
         task_id="trigger_etl",
