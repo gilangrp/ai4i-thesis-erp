@@ -67,7 +67,7 @@ source airflow_venv/bin/activate
 5. **Install Apache Airflow**: Apache Airflow is available on PyPI. To install it, you can use the following command in your terminal:
 
 ```bash
-pip install "apache-airflow[postgres]==3.1.8" clickhouse-connect --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.1.8/constraints-3.11.txt"
+pip install "apache-airflow[postgres]==3.1.8" clickhouse-connect papermill --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.1.8/constraints-3.11.txt"
 ```
 
 Clickhouse provider and connector:

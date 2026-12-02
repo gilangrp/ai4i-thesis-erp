@@ -2,3 +2,4 @@
 # oracledb
 clickhouse-connect
 psycopg2-binary
+papermill

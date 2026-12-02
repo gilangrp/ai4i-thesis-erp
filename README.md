@@ -15,8 +15,9 @@ Arsitektur end-to-end Machine Learning Operations (MLOps) untuk prediksi kegagal
         ▼ (csv_to_dbsql_quartal_insert.py)
 [ Database SQL: MACHINE_OPERATION_STAGING ]  <── Buffer data baru mingguan (batch)
         │
-        ▼ (Airflow DAG: etl_oracle_to_clickhouse_mfp | @hourly)
-        ├──> Pindahkan 250 data ──> [ Database SQL: MACHINE_OPERATION ] (Histori OLTP)
+        ▼ (Airflow DAG: check_staging_and_trigger_etl | */15 * * * *)
+        ├──> Jika staging > 1000, trigger ETL
+        │    └──> Pindahkan hingga 1000 data ──> [ Database SQL: MACHINE_OPERATION ] (Histori OLTP)
         │
         ▼ (Append data baru)
 [ ClickHouse: machine_operation ]      <── OLAP Data Warehouse untuk ML
@@ -37,7 +38,9 @@ Arsitektur end-to-end Machine Learning Operations (MLOps) untuk prediksi kegagal
 
 ```
 ├── dags/
-│   ├── etl_oracle_to_clickhouse_mfp.py      # DAG Airflow: Incremental batch (Staging -> ClickHouse & Main)
+│   ├── check_staging_and_trigger_etl.py     # Cek staging tiap 15 menit; trigger ETL jika > 1000 baris
+│   ├── etl_postgre_to_clickhouse_mfp.py     # DAG Airflow: Incremental batch (Staging -> ClickHouse & Main)
+│   ├── dag_run_notebook_model_mfp.py     # Jalankan notebook Papermill setelah 1000 baris baru di ClickHouse
 │   └── requirements-airflow.txt             # Dependensi Python di environment Airflow
 ├── data/
 │   └── ai4i2020.csv                         # Dataset sumber Machine Failure
@@ -78,19 +81,31 @@ Arsitektur end-to-end Machine Learning Operations (MLOps) untuk prediksi kegagal
 3. **Simulasi Data Masuk:** Masukkan data awal dengan mengeksekusi `sql/quartal/training/training.sql` ke tabel `MACHINE_OPERATION_STAGING`.
 
 ### 2. Pipeline ETL Airflow (Incremental Ingestion)
-- **DAG:** `etl_oracle_to_clickhouse_mfp`
-- **Jadwal:** Berjalan otomatis setiap 1 jam sekali (`@hourly`).
+- **DAG pemantau:** `check_staging_and_trigger_etl`, berjalan tiap 15 menit.
+- **Kondisi trigger:** ETL dijalankan hanya jika `public.machine_operation_staging` berisi **lebih dari 1000 baris**.
+- **DAG ETL:** `etl_postgre_to_clickhouse_mfp` (tidak memiliki jadwal otomatis; dipicu oleh DAG pemantau).
 - **Mekanisme:**
-  1. Mengambil **250 data** (konfigurasi variabel `BATCH_SIZE`) dari `MACHINE_OPERATION_STAGING`.
+  1. Mengambil hingga **1000 data** (konfigurasi variabel `BATCH_SIZE`) dari `MACHINE_OPERATION_STAGING`.
   2. Menyimpan (*append*) data tersebut ke ClickHouse `machine_operation`.
   3. Memindahkan data yang berhasil dikirim ke tabel utama Database SQL `MACHINE_OPERATION` dan menghapusnya dari staging.
   4. Memvalidasi bahwa data sudah berhasil masuk ke ClickHouse.
 
 **Konfigurasi Airflow Connections (Admin > Connections):**
-- `oracle_mfp`: Generic | Host: `1521` | Schema/Service: `FREEPDB1`
-- `clickhouse_mfp`: Generic | Host: `8123` (HTTP) | Schema: `erp_ai4i`
+- `postgres_mfp`: Postgres | Host: `127.0.0.1` | Port: `5432` | Database: `erp_ai4i`
+- `clickhouse_mfp`: Generic | Host: `127.0.0.1` | Port: `8123` (HTTP) | Database: `erp_ai4i`
 
-### 3. Pelatihan Model & MLflow Tracking
+### 3. Retraining notebook dengan Papermill
+- DAG `dag_run_notebook_model_mfp` mengecek tiap 15 menit; notebook dijalankan setelah ada **minimal 1000 baris baru** di ClickHouse `erp_ai4i.machine_operation`.
+- Checkpoint jumlah baris terakhir yang berhasil dilatih disimpan sebagai Airflow Variable, bukan file lokal.
+- Path default notebook: folder `Coding/notebook` di samping folder repository (contoh workspace ini: `D:\Coding\notebook`). Atur `MFP_NOTEBOOK_DIR` jika lokasinya berbeda.
+- Install `dags/requirements-airflow.txt` di environment Airflow. Install `notebooks/requirements.txt` di environment training, lalu daftarkan environment itu sebagai kernel `mfp` yang dapat diakses user Airflow:
+
+```bash
+python -m ipykernel install --user --name mfp --display-name "MFP training"
+```
+- Notebook, folder `runs`, dan kernel `mfp` harus tersedia untuk worker Airflow; pada executor terdistribusi, gunakan storage/kernel yang dibagikan ke worker.
+
+### 4. Pelatihan Model & MLflow Tracking
 Notebook membaca data dari ClickHouse, melatih model XGBoost (Baseline vs SMOTE), memilih model terbaik berdasarkan F1-score validation, dan mendaftarkannya ke MLflow Registry dengan alias `@champion`.
 
 Eksekusi manual:
@@ -99,7 +114,7 @@ set -a; source .env; set +a
 papermill notebooks/SMOTE_ai4i2020_xgboost_machine_failure.ipynb runs/executed.ipynb --cwd notebooks
 ```
 
-### 4. Menjalankan Serving API (FastAPI)
+### 5. Menjalankan Serving API (FastAPI)
 Model dimuat langsung dari MLflow Model Registry (`models:/machine_failure_xgb@champion`).
 
 ```bash
