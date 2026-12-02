@@ -47,7 +47,7 @@ Arsitektur end-to-end Machine Learning Operations (MLOps) untuk prediksi kegagal
 │   ├── csv_to_dbsql_insert.py              # Konversi CSV ke file SQL INSERT Database SQL
 │   ├── csv_to_dbsql_quartal_insert.py      # Split dataset ke training (8.000) & weekly (8 x 250)
 │   ├── sql_to_csv.py                        # Konversi balik file SQL INSERT ke file CSV
-│   └── trigger_airflow_dag.py               # Script pemicu & monitor DAG Airflow via REST API
+│   └── tigger_airflow_dag_run_cron.py       # Cek staging tiap 15 menit lalu trigger & monitor DAG Airflow
 ├── serving/
 │   └── app.py                               # REST API FastAPI (memuat model langsung dari MLflow)
 ├── sql/

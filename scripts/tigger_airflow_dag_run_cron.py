@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""
-Unpause + trigger DAG Airflow lewat REST API, lalu tunggu sampai selesai.
-Exit code 0 kalau DAG run = success, selain itu 1.
+r"""
+Periksa jumlah data di PostgreSQL staging, lalu trigger DAG Airflow jika cukup.
+Jadwalkan script ini setiap 15 menit (Task Scheduler/cron).
+
+Windows (sesuaikan lokasi Python dan repository):
+  schtasks /create /sc minute /mo 15 /tn "ai4i_trigger_airflow_dag" /tr "\"C:\path\to\python.exe\" \"D:\Coding\ai4i-thesis-erp\scripts\tigger_airflow_dag_run_cron.py\""
+
+Linux/macOS (tambahkan dengan crontab -e):
+  */15 * * * * /path/to/python /path/to/ai4i-thesis-erp/scripts/tigger_airflow_dag_run_cron.py >> /path/to/trigger_airflow_dag.log 2>&1
 
 Env:
+  POSTGRES_PASSWORD    password koneksi PostgreSQL
+  STAGING_THRESHOLD    default 1000
   AIRFLOW_BASE_URL     mis. http://localhost:8080
   AIRFLOW_API_VERSION  v2 (Airflow 3.x, token JWT)  | v1 (Airflow 2.x, basic auth)
   AIRFLOW_USERNAME / AIRFLOW_PASSWORD
@@ -13,20 +21,45 @@ Env:
   DAG_TIMEOUT_S        default 3600
 """
 import os
+import pathlib
 import sys
 import time
 
+import psycopg
 import requests
+
+PG_HOST = "127.0.0.1"
+PG_PORT = 5432
+PG_DATABASE = "erp_ai4i"
+PG_USER = "airflow_etl"
+PG_SSLMODE = "prefer"
 
 BASE = os.environ["AIRFLOW_BASE_URL"].rstrip("/")
 VER = os.getenv("AIRFLOW_API_VERSION", "v2")
 DAG_ID = os.getenv("AIRFLOW_DAG_ID", "etl_postgre_to_clickhouse_mfp")
 WAIT_VISIBLE = int(os.getenv("DAG_WAIT_VISIBLE_S", "180"))
 TIMEOUT = int(os.getenv("DAG_TIMEOUT_S", "3600"))
+STAGING_THRESHOLD = int(os.getenv("STAGING_THRESHOLD", "1000"))
 API = f"{BASE}/api/{VER}"
+LOCK_FILE = pathlib.Path(__file__).with_suffix(".lock")
 
 s = requests.Session()
 s.headers["Content-Type"] = "application/json"
+
+
+def staging_count() -> int:
+    with psycopg.connect(
+        host=PG_HOST,
+        port=PG_PORT,
+        dbname=PG_DATABASE,
+        user=PG_USER,
+        password=os.environ["POSTGRES_PASSWORD"],
+        sslmode=PG_SSLMODE,
+        connect_timeout=10,
+    ) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM public.machine_operation_staging")
+            return cur.fetchone()[0]
 
 
 def auth() -> None:
@@ -47,6 +80,25 @@ def log(msg: str) -> None:
 
 
 def main() -> int:
+    try:
+        lock_fd = os.open(LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        log("Pemeriksaan/run sebelumnya masih berjalan, skip.")
+        return 0
+
+    try:
+        os.close(lock_fd)
+        count = staging_count()
+        log(f"Data staging: {count} (threshold {STAGING_THRESHOLD})")
+        if count < STAGING_THRESHOLD:
+            return 0
+
+        return trigger_dag()
+    finally:
+        LOCK_FILE.unlink(missing_ok=True)
+
+
+def trigger_dag() -> int:
     auth()
 
     # 1) tunggu DAG ter-parse
