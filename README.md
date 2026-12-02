@@ -15,7 +15,7 @@ Arsitektur end-to-end Machine Learning Operations (MLOps) untuk prediksi kegagal
         ▼ (csv_to_dbsql_quartal_insert.py)
 [ Database SQL: MACHINE_OPERATION_STAGING ]  <── Buffer data baru mingguan (batch)
         │
-        ▼ (Airflow DAG: check_staging_and_trigger_etl | */15 * * * *)
+        ▼ (Airflow DAG: check_staging_and_trigger_etl_mfp | */15 * * * *)
         ├──> Jika staging > 1000, trigger ETL
         │    └──> Pindahkan hingga 1000 data ──> [ Database SQL: MACHINE_OPERATION ] (Histori OLTP)
         │
@@ -38,7 +38,7 @@ Arsitektur end-to-end Machine Learning Operations (MLOps) untuk prediksi kegagal
 
 ```
 ├── dags/
-│   ├── check_staging_and_trigger_etl.py     # Cek staging tiap 15 menit; trigger ETL jika > 1000 baris
+│   ├── check_staging_and_trigger_etl_mfp.py     # Cek staging tiap 15 menit; trigger ETL jika > 1000 baris
 │   ├── etl_postgre_to_clickhouse_mfp.py     # DAG Airflow: Incremental batch (Staging -> ClickHouse & Main)
 │   ├── dag_run_notebook_model_mfp.py     # Jalankan notebook Papermill setelah 1000 baris baru di ClickHouse
 │   └── requirements-airflow.txt             # Dependensi Python di environment Airflow
@@ -81,7 +81,7 @@ Arsitektur end-to-end Machine Learning Operations (MLOps) untuk prediksi kegagal
 3. **Simulasi Data Masuk:** Masukkan data awal dengan mengeksekusi `sql/quartal/training/training.sql` ke tabel `MACHINE_OPERATION_STAGING`.
 
 ### 2. Pipeline ETL Airflow (Incremental Ingestion)
-- **DAG pemantau:** `check_staging_and_trigger_etl`, berjalan tiap 15 menit.
+- **DAG pemantau:** `check_staging_and_trigger_etl_mfp`, berjalan tiap 15 menit.
 - **Kondisi trigger:** ETL dijalankan hanya jika `public.machine_operation_staging` berisi **lebih dari 1000 baris**.
 - **DAG ETL:** `etl_postgre_to_clickhouse_mfp` (tidak memiliki jadwal otomatis; dipicu oleh DAG pemantau).
 - **Mekanisme:**

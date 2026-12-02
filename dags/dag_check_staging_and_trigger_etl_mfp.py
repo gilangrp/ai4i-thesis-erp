@@ -16,7 +16,7 @@ STAGING_THRESHOLD = 1000
 
 
 @dag(
-    dag_id="check_staging_and_trigger_etl",
+    dag_id="check_staging_and_trigger_etl_mfp",
     description="Check PostgreSQL staging every 15 minutes and trigger the ETL above 1000 rows",
     schedule="*/15 * * * *",
     start_date=datetime(2026, 1, 1),
@@ -25,7 +25,7 @@ STAGING_THRESHOLD = 1000
     dagrun_timeout=timedelta(hours=2),
     tags=["postgres", "staging", "trigger"],
 )
-def check_staging_and_trigger_etl():
+def check_staging_and_trigger_etl_mfp():
     @task.branch
     def check_staging():
         result = PostgresHook(postgres_conn_id=PG_CONN_ID).get_first(
@@ -53,4 +53,4 @@ def check_staging_and_trigger_etl():
     check_staging() >> [trigger_etl, skip_etl]
 
 
-check_staging_and_trigger_etl()
+check_staging_and_trigger_etl_mfp()
