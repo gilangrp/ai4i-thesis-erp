@@ -53,6 +53,8 @@ Arsitektur end-to-end Machine Learning Operations (MLOps) untuk prediksi kegagal
 │   └── tigger_airflow_dag_run_cron.py       # Cek staging tiap 15 menit lalu trigger & monitor DAG Airflow
 ├── serving/
 │   └── app.py                               # REST API FastAPI (memuat model langsung dari MLflow)
+├── monitoring/
+│   └── README_MONITORING.md                 # Prometheus, Grafana, host metrics, & feature drift
 ├── sql/
 │   ├── create_table.sql                     # DDL Database SQL: MACHINE_OPERATION & MACHINE_OPERATION_STAGING
 │   ├── create_table_clickhouse.sql          # DDL ClickHouse: database erp_ai4i & tabel machine_operation
@@ -118,12 +120,15 @@ papermill notebooks/SMOTE_ai4i2020_xgboost_machine_failure.ipynb runs/executed.i
 Model dimuat langsung dari MLflow Model Registry (`models:/machine_failure_xgb@champion`).
 
 ```bash
-# Mode Development
-cd serving && uvicorn app:app --reload --host 0.0.0.0 --port 8000
+# Mode Development (dari root repository)
+uvicorn serving.app:app --reload --host 0.0.0.0 --port 8000
 
 # Mode Produksi (via PM2)
 pm2 start ecosystem.config.js
 ```
+
+Panduan setup Prometheus, Grafana, metrik API, CPU/RAM, dan feature drift:
+[monitoring/README_MONITORING.md](monitoring/README_MONITORING.md).
 
 The API listens on all network interfaces. Allow TCP port 8000 in the server and
 provider firewalls, then open `http://<server-ip>:8000/main`. Restrict access to
@@ -140,6 +145,7 @@ lokal, atur `IS_MODEL_FROM_MLFLOW=0` di `.env`, lalu pastikan kedua file ini ter
 |---|---|---|
 | `GET` | `/health` | Cek status API & verifikasi apakah model sudah termuat |
 | `GET` | `/model-info` | Informasi detail model aktif (nama, versi, threshold, fitur) |
+| `GET` | `/metrics` | Metrik Prometheus untuk request, latency, prediksi, proses, dan drift fitur |
 | `POST` | `/predict` | Prediksi untuk 1 pembacaan data sensor |
 | `POST` | `/predict/batch` | Prediksi batch (hingga 1.000 data sekaligus) |
 | `POST` | `/reload` | Muat ulang model terbaru dari MLflow tanpa restart service |

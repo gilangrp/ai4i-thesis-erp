@@ -166,3 +166,22 @@ def test_api_predict_batch_endpoint(test_client):
     assert len(data) == 2
     assert data[0]["label"] == "NORMAL"
     assert data[1]["label"] == "FAILURE"
+
+
+def test_api_metrics_endpoint_exposes_request_and_prediction_metrics(test_client):
+    payload = {
+        "type": "L",
+        "air_temp_k": 300.0,
+        "process_temp_k": 310.0,
+        "rpm": 1500,
+        "torque_nm": 40.0,
+        "tool_wear_min": 100
+    }
+    test_client.post("/predict", json=payload)
+
+    response = test_client.get("/metrics")
+    assert response.status_code == 200
+    assert "mfp_http_requests_total" in response.text
+    assert 'endpoint="/predict"' in response.text
+    assert "mfp_predictions_total" in response.text
+    assert "process_resident_memory_bytes" in response.text

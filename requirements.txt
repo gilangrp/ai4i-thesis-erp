@@ -14,3 +14,4 @@ fastapi
 uvicorn[standard]
 pydantic>=2
 python-dotenv
+prometheus-client

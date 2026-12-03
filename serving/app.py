@@ -5,13 +5,14 @@ By default, the model is loaded from the MLflow Model Registry using the
 `models:/machine_failure_xgb@champion` alias. Set `IS_MODEL_FROM_MLFLOW=0` to load
 the local model from `serving/model/model.ubj` and its accompanying metadata.
 
-Development:  uvicorn app:app --reload --port 8000 (from the serving/ directory)
+Development:  uvicorn serving.app:app --reload --port 8000 (from the repository root)
 Production:   pm2 start ecosystem.config.js
 """
 import json
 import logging
 import os
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,7 +27,11 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from mlflow.tracking import MlflowClient
+from prometheus_client import Counter, Gauge, Histogram, make_asgi_app
 from pydantic import BaseModel, Field
+
+from serving.drift import FeatureDriftMonitor
+from serving.features import make_features
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
@@ -41,23 +46,76 @@ IS_MODEL_FROM_MLFLOW = IS_MODEL_FROM_MLFLOW_VALUE == "1"
 LOCAL_MODEL_DIR = Path(__file__).resolve().parent / "model"
 LOCAL_MODEL_PATH = LOCAL_MODEL_DIR / "model.ubj"
 LOCAL_MODEL_METADATA_PATH = LOCAL_MODEL_DIR / "model_meta.json"
+DRIFT_PROFILE_PATH = Path(os.getenv(
+    "MFP_DRIFT_PROFILE",
+    str(Path(__file__).resolve().parent.parent / "monitoring" / "reference_profile.json"),
+))
+DRIFT_WINDOW_SIZE = int(os.getenv("MFP_DRIFT_WINDOW_SIZE", "500"))
+DRIFT_MIN_SAMPLES = int(os.getenv("MFP_DRIFT_MIN_SAMPLES", "100"))
+DRIFT_PSI_THRESHOLD = float(os.getenv("MFP_DRIFT_PSI_THRESHOLD", "0.2"))
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
 
+HTTP_REQUESTS = Counter(
+    "mfp_http_requests_total",
+    "Completed HTTP requests, excluding the Prometheus scrape endpoint.",
+    ["method", "endpoint", "status_code"],
+)
+HTTP_REQUEST_DURATION = Histogram(
+    "mfp_http_request_duration_seconds",
+    "HTTP request duration in seconds.",
+    ["method", "endpoint"],
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10),
+)
+HTTP_REQUESTS_IN_PROGRESS = Gauge(
+    "mfp_http_requests_in_progress",
+    "Number of HTTP requests currently being processed.",
+)
+MODEL_LOADED = Gauge("mfp_model_loaded", "Whether the serving model is loaded.")
+PREDICTIONS = Counter(
+    "mfp_predictions_total",
+    "Successful predictions returned by the serving API.",
+    ["prediction", "model_version"],
+)
+DRIFT_BASELINE_LOADED = Gauge(
+    "mfp_drift_baseline_loaded",
+    "Whether the reference profile for feature drift is loaded.",
+)
+DRIFT_WINDOW_SAMPLES = Gauge(
+    "mfp_drift_window_samples",
+    "Number of recent prediction rows in the feature drift window.",
+)
+DRIFT_READY = Gauge(
+    "mfp_drift_ready",
+    "Whether enough prediction rows are available for drift scoring.",
+)
+FEATURE_PSI = Gauge(
+    "mfp_feature_psi",
+    "Population Stability Index for a feature, compared with its reference profile.",
+    ["feature"],
+)
+FEATURE_DRIFT_DETECTED = Gauge(
+    "mfp_feature_drift_detected",
+    "Whether a feature PSI is at or above the configured threshold.",
+    ["feature"],
+)
 
-# ----------------------------------------------------------------- feature engineering
-# Keep this implementation in sync with make_features() in the notebook.
-def make_features(d: pd.DataFrame, type_map: dict) -> pd.DataFrame:
-    out = pd.DataFrame(index=d.index)
-    out["type_enc"] = d["type"].map(type_map)
-    out["air_temp_k"] = d["air_temp_k"]
-    out["process_temp_k"] = d["process_temp_k"]
-    out["rpm"] = d["rpm"]
-    out["torque_nm"] = d["torque_nm"]
-    out["tool_wear_min"] = d["tool_wear_min"]
-    out["temp_diff_k"] = d["process_temp_k"] - d["air_temp_k"]
-    out["power_w"] = d["torque_nm"] * d["rpm"] * 2 * 3.141592653589793 / 60
-    out["wear_torque"] = d["tool_wear_min"] * d["torque_nm"]
-    return out
+MODEL_LOADED.set(0)
+DRIFT_BASELINE_LOADED.set(0)
+DRIFT_WINDOW_SAMPLES.set(0)
+DRIFT_READY.set(0)
+
+try:
+    drift_profile = json.loads(DRIFT_PROFILE_PATH.read_text(encoding="utf-8"))
+    drift_monitor = FeatureDriftMonitor(
+        drift_profile,
+        window_size=DRIFT_WINDOW_SIZE,
+        min_samples=DRIFT_MIN_SAMPLES,
+        psi_threshold=DRIFT_PSI_THRESHOLD,
+    )
+    DRIFT_BASELINE_LOADED.set(1)
+except (OSError, ValueError, KeyError) as exc:
+    log.error("Feature drift monitoring is disabled: %s", exc)
+    drift_monitor = None
 
 
 # ----------------------------------------------------------------- model store
@@ -105,6 +163,7 @@ class ModelStore:
         }
         with self._lock:
             self._state = state
+        MODEL_LOADED.set(1)
         log.info("Loaded model from %s: %s v%s (%s), threshold=%.3f",
                  source, MODEL_NAME, state["version"], state["variant"], state["threshold"])
         return state
@@ -170,16 +229,61 @@ def _predict(rows: list[Reading]) -> list[Prediction]:
     df = pd.DataFrame([r.model_dump() for r in rows])
     X = make_features(df, st["type_map"])[st["features"]]
     proba = st["model"].predict_proba(X)[:, 1]
-    return [
+    predictions = [
         Prediction(prediction=int(p >= st["threshold"]),
                    label="FAILURE" if p >= st["threshold"] else "NORMAL",
                    probability=round(float(p), 6), threshold=st["threshold"],
                    model_version=st["version"])
         for p in proba
     ]
+    if drift_monitor is not None:
+        snapshot = drift_monitor.observe(X)
+        DRIFT_WINDOW_SAMPLES.set(snapshot["sample_count"])
+        DRIFT_READY.set(int(snapshot["ready"]))
+        for feature, psi in snapshot["scores"].items():
+            FEATURE_PSI.labels(feature=feature).set(psi)
+            FEATURE_DRIFT_DETECTED.labels(feature=feature).set(
+                int(snapshot["drift_detected"][feature])
+            )
+    for prediction in predictions:
+        PREDICTIONS.labels(
+            prediction=str(prediction.prediction),
+            model_version=prediction.model_version,
+        ).inc()
+    return predictions
 
 
 # ----------------------------------------------------------------- endpoints
+@app.middleware("http")
+async def collect_http_metrics(request, call_next):
+    if request.url.path == "/metrics":
+        return await call_next(request)
+
+    method = request.method
+    start = time.perf_counter()
+    status_code = 500
+    HTTP_REQUESTS_IN_PROGRESS.inc()
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        route = request.scope.get("route")
+        endpoint = getattr(route, "path", "unmatched")
+        HTTP_REQUESTS.labels(
+            method=method,
+            endpoint=endpoint,
+            status_code=str(status_code),
+        ).inc()
+        HTTP_REQUEST_DURATION.labels(method=method, endpoint=endpoint).observe(
+            time.perf_counter() - start
+        )
+        HTTP_REQUESTS_IN_PROGRESS.dec()
+
+
+app.mount("/metrics", make_asgi_app())
+
+
 @app.get("/main")
 def main_page():
     return FileResponse(Path(__file__).resolve().parent / "index.html")

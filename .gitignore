@@ -3,3 +3,4 @@ __pycache__
 # mlruns
 # mlflow.db
 .DS_Store
+monitoring/.env

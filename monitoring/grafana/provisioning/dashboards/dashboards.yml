@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: Machine Failure Monitoring
+    orgId: 1
+    folder: Machine Failure
+    type: file
+    disableDeletion: true
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

@@ -1,0 +1,26 @@
+groups:
+  - name: machine-failure-api
+    rules:
+      - alert: MachineFailureApiDown
+        expr: up{job="machine-failure-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Machine Failure API is unreachable
+
+      - alert: MachineFailureApiHighP95Latency
+        expr: histogram_quantile(0.95, sum by (le) (rate(mfp_http_request_duration_seconds_bucket[5m]))) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Machine Failure API p95 latency is above one second
+
+      - alert: MachineFailureFeatureDrift
+        expr: (max(mfp_feature_drift_detected) == 1) and (max(mfp_drift_ready) == 1)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Feature PSI indicates drift from the reference profile
