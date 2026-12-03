@@ -1,0 +1,32 @@
+mlflow server --host 127.0.0.1 --port 5000
+
+==
+export MLFLOW_TRACKING_URI=http://127.0.0.1:5000
+
+mlflow models serve \
+  --model-uri 'models:/machine_failure_xgb@champion' \
+  --host 127.0.0.1 \
+  --port 5001 \
+  --env-manager local
+==
+
+Invocations Machine failure = 0:
+curl -X POST 'http://127.0.0.1:5001/invocations' \
+  -H 'Content-Type: application/json' \
+  --data-raw '{
+    "dataframe_split": {
+      "columns": ["type_enc", "air_temp_k", "process_temp_k", "rpm", "torque_nm", "tool_wear_min", "temp_diff_k", "power_w", "wear_torque"],
+      "data": [[1.0, 298.1, 308.6, 1551.0, 42.8, 0.0, 10.5, 6951.590560, 0.0]]
+    }
+  }'
+
+==
+Invocations 1:
+curl -X POST 'http://127.0.0.1:5001/invocations' \
+  -H 'Content-Type: application/json' \
+  --data-raw '{
+    "dataframe_split": {
+      "columns": ["type_enc", "air_temp_k", "process_temp_k", "rpm", "torque_nm", "tool_wear_min", "temp_diff_k", "power_w", "wear_torque"],
+      "data": [[0.0, 298.9, 309.1, 2861.0, 4.6, 143.0, 10.2, 1378.174809, 657.8]]
+    }
+  }'
